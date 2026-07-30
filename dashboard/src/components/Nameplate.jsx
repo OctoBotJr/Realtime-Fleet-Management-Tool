@@ -30,6 +30,24 @@ export default function Nameplate({ lastUpdated }) {
           >
             Financials
           </NavLink>
+
+          {isDealer && (
+            <>
+              <NavLink
+                to="/dealer/forecast"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                Demand Forecast
+              </NavLink>
+              <NavLink
+                to="/dealer/queue"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                Queue
+              </NavLink>
+            </>
+          )}
+
           <div className="nav-divider" aria-hidden="true" />
           <Link to="/" className="nav-switch">
             Switch to {isDealer ? 'Client' : 'Dealer'} View
