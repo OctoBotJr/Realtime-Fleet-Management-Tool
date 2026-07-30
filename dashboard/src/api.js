@@ -1,0 +1,56 @@
+import { useEffect, useState } from 'react';
+
+const BASE = 'http://localhost:4000';
+
+export async function get(path) {
+  const res = await fetch(BASE + path);
+  if (!res.ok) throw new Error(`${path} -> ${res.status}`);
+  return res.json();
+}
+
+// Polls `path` every `pollMs` ms. Returns { data, error, loading, lastUpdated }.
+export function usePoll(path, pollMs = 30000) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState(null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      get(path)
+        .then((d) => {
+          if (!alive) return;
+          setData(d);
+          setError(null);
+          setLastUpdated(new Date());
+        })
+        .catch((e) => { if (alive) setError(e.message); })
+        .finally(() => { if (alive) setLoading(false); });
+    load();
+    const t = setInterval(load, pollMs);
+    return () => { alive = false; clearInterval(t); };
+  }, [path, pollMs]);
+
+  return { data, error, loading, lastUpdated };
+}
+
+export const money = (n) =>
+  '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+export const money2 = (n) =>
+  '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const num = (n, d = 1) => Number(n || 0).toFixed(d);
+
+export const fmtTime = (d) => {
+  if (!d) return '—';
+  return d.toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+};
+
+const DAY = 86400000;
+const todayMid = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+export const daysRemaining = (iso) => {
+  if (!iso) return null;
+  const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+  return Math.round((new Date(y, m - 1, d) - todayMid()) / DAY);
+};
+export const fmtDate = (iso) => (iso ? String(iso).slice(0, 10) : '—');

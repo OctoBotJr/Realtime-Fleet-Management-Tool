@@ -1,0 +1,23 @@
+{
+  "name": "assetpulse",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local synthetic telemetry simulation for heavy-equipment fleet monitoring",
+  "type": "commonjs",
+  "scripts": {
+    "schema": "psql -d assetpulse -f db/schema.sql",
+    "seed:reference": "node scripts/seed_reference_data.js",
+    "backfill": "node scripts/backfill_telemetry.js",
+    "seed": "node scripts/seed_reference_data.js && node scripts/backfill_telemetry.js",
+    "worker:telemetry": "node workers/telemetry_worker.js",
+    "worker:fault": "node workers/fault_worker.js",
+    "worker:anomaly": "node workers/anomaly_worker.js",
+    "workers": "concurrently -n telemetry,fault,anomaly -c green,yellow,cyan \"node workers/telemetry_worker.js\" \"node workers/fault_worker.js\" \"node workers/anomaly_worker.js\""
+  },
+  "dependencies": {
+    "@faker-js/faker": "^9.0.0",
+    "concurrently": "^9.0.0",
+    "dotenv": "^16.4.0",
+    "pg": "^8.13.0"
+  }
+}
