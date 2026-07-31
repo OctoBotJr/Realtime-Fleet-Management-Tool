@@ -238,7 +238,13 @@ function ClientContent({ lesseeId }) {
                 setAgentResult(res);
                 setSuggestV((v) => v + 1);
               } catch (err) {
-                setAgentResult({ error: err.message });
+                const msg = err.message || '';
+                const friendly = msg.includes('429')
+                  ? 'Gemini API daily quota reached. Try again tomorrow or upgrade the API plan.'
+                  : msg.includes('GEMINI_API_KEY')
+                    ? 'GEMINI_API_KEY not set in .env'
+                    : msg;
+                setAgentResult({ error: friendly });
               } finally {
                 setAgentRunning(false);
               }

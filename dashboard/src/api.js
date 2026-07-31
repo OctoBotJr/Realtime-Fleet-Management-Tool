@@ -5,8 +5,17 @@ const BASE = 'http://localhost:4000';
 // ---- JWT token storage -------------------------------------------------------
 export const getToken = () => localStorage.getItem('ap_token');
 export const getRole = () => localStorage.getItem('ap_role');
-export const setAuth = (token, role) => { localStorage.setItem('ap_token', token); localStorage.setItem('ap_role', role); };
-export const clearAuth = () => { localStorage.removeItem('ap_token'); localStorage.removeItem('ap_role'); };
+export const getName = () => localStorage.getItem('ap_name');
+export const setAuth = (token, role, name = '') => {
+  localStorage.setItem('ap_token', token);
+  localStorage.setItem('ap_role', role);
+  localStorage.setItem('ap_name', name);
+};
+export const clearAuth = () => {
+  localStorage.removeItem('ap_token');
+  localStorage.removeItem('ap_role');
+  localStorage.removeItem('ap_name');
+};
 
 function authHeaders(extra = {}) {
   const token = getToken();
@@ -15,6 +24,7 @@ function authHeaders(extra = {}) {
 
 export async function get(path) {
   const res = await fetch(BASE + path, { headers: authHeaders() });
+  if (res.status === 401) { clearAuth(); window.location.href = '/login'; return; }
   if (!res.ok) throw new Error(`${path} -> ${res.status}`);
   return res.json();
 }
@@ -52,14 +62,22 @@ export const money2 = (n) =>
   '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const num = (n, d = 1) => Number(n || 0).toFixed(d);
 
+async function checkResponse(res, path) {
+  if (res.ok) return res.json();
+  let msg;
+  try { const j = await res.json(); msg = j.error || j.message || `${res.status}`; }
+  catch (_) { msg = `${path} -> ${res.status}`; }
+  if (res.status === 401) { clearAuth(); window.location.href = '/login'; }
+  throw new Error(msg);
+}
+
 export async function post(path, body) {
   const res = await fetch(BASE + path, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${path} -> ${res.status}`);
-  return res.json();
+  return checkResponse(res, path);
 }
 
 export async function patch(path, body) {
@@ -68,8 +86,7 @@ export async function patch(path, body) {
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${path} -> ${res.status}`);
-  return res.json();
+  return checkResponse(res, path);
 }
 
 export const fmtTime = (d) => {

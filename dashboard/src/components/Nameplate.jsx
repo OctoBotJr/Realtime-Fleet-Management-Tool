@@ -1,5 +1,5 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { fmtTime, clearAuth, getRole } from '../api.js';
+import { fmtTime, clearAuth, getRole, getName } from '../api.js';
 
 export default function Nameplate({ lastUpdated }) {
   const loc = useLocation();
@@ -7,6 +7,7 @@ export default function Nameplate({ lastUpdated }) {
   const isDealer = loc.pathname.startsWith('/dealer');
   const isClient = loc.pathname.startsWith('/client');
   const role = getRole();
+  const name = getName();
 
   const logout = () => { clearAuth(); nav('/login'); };
 
@@ -65,6 +66,11 @@ export default function Nameplate({ lastUpdated }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginLeft: 14 }}>
         {lastUpdated && (
           <span className="ts-badge">Updated {fmtTime(lastUpdated)}</span>
+        )}
+        {name && (
+          <span style={{ fontSize: 12, color: 'var(--cat-off-white)', fontFamily: 'var(--font-label)' }}>
+            {name}
+          </span>
         )}
         {role && (
           <span className={`role-badge role-badge--${role}`}>

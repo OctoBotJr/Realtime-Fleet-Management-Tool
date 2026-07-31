@@ -9,13 +9,11 @@ import DealerQueue from './pages/DealerQueue.jsx';
 import ClientDashboard from './pages/ClientDashboard.jsx';
 import ClientFinancials from './pages/ClientFinancials.jsx';
 import Overview from './pages/Overview.jsx';
-import { getToken, getRole } from './api.js';
+import { getToken } from './api.js';
 
-function ProtectedRoute({ children, role }) {
-  const token = getToken();
-  const userRole = getRole();
-  if (!token) return <Navigate to="/login" replace />;
-  if (role && userRole !== role) return <Navigate to="/" replace />;
+// Reads token on every render — no stale closure.
+function ProtectedRoute({ children }) {
+  if (!getToken()) return <Navigate to="/login" replace />;
   return children;
 }
 
@@ -33,46 +31,18 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
-        <Route path="/" element={
-          <ProtectedRoute>
-            <Layout><Landing /></Layout>
-          </ProtectedRoute>
-        } />
-        <Route path="/dealer" element={
-          <ProtectedRoute>
-            <Layout><DealerDashboard /></Layout>
-          </ProtectedRoute>
-        } />
-        <Route path="/dealer/financials" element={
-          <ProtectedRoute>
-            <Layout><DealerFinancials /></Layout>
-          </ProtectedRoute>
-        } />
-        <Route path="/dealer/forecast" element={
-          <ProtectedRoute>
-            <Layout><DealerForecast /></Layout>
-          </ProtectedRoute>
-        } />
-        <Route path="/dealer/queue" element={
-          <ProtectedRoute>
-            <Layout><DealerQueue /></Layout>
-          </ProtectedRoute>
-        } />
-        <Route path="/client" element={
-          <ProtectedRoute>
-            <Layout><ClientDashboard /></Layout>
-          </ProtectedRoute>
-        } />
-        <Route path="/client/financials" element={
-          <ProtectedRoute>
-            <Layout><ClientFinancials /></Layout>
-          </ProtectedRoute>
-        } />
-        <Route path="/overview" element={
-          <ProtectedRoute>
-            <Layout><Overview /></Layout>
-          </ProtectedRoute>
-        } />
+
+        {/* "/" auto-redirects based on stored role (see Landing.jsx) */}
+        <Route path="/" element={<ProtectedRoute><Landing /></ProtectedRoute>} />
+
+        <Route path="/dealer"            element={<ProtectedRoute><Layout><DealerDashboard /></Layout></ProtectedRoute>} />
+        <Route path="/dealer/financials" element={<ProtectedRoute><Layout><DealerFinancials /></Layout></ProtectedRoute>} />
+        <Route path="/dealer/forecast"   element={<ProtectedRoute><Layout><DealerForecast /></Layout></ProtectedRoute>} />
+        <Route path="/dealer/queue"      element={<ProtectedRoute><Layout><DealerQueue /></Layout></ProtectedRoute>} />
+        <Route path="/client"            element={<ProtectedRoute><Layout><ClientDashboard /></Layout></ProtectedRoute>} />
+        <Route path="/client/financials" element={<ProtectedRoute><Layout><ClientFinancials /></Layout></ProtectedRoute>} />
+        <Route path="/overview"          element={<ProtectedRoute><Layout><Overview /></Layout></ProtectedRoute>} />
+
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

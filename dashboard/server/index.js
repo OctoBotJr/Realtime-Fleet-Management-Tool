@@ -6,7 +6,8 @@ import { exec } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve } from 'path';
 import jwt from 'jsonwebtoken';
-import Anthropic from '@anthropic-ai/sdk';
+import bcrypt from 'bcryptjs';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 import { haversineKm, computeNetBenefit } from './lib/reallocation_math.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -39,23 +40,82 @@ app.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
 const q = (handler) => async (req, res) => {
   try { res.json(await handler(req)); }
-  catch (e) { console.error(`${req.method} ${req.originalUrl} ->`, e.message); res.status(500).json({ error: e.message }); }
+  catch (e) {
+    console.error(`${req.method} ${req.originalUrl} ->`, e.message);
+    const status = e.message?.includes('429') ? 429
+      : e.message?.includes('401') || e.message?.includes('403') ? 401
+      : 500;
+    res.status(status).json({ error: e.message });
+  }
 };
 
 // ---- JWT auth -----------------------------------------------------------------
 const JWT_SECRET = process.env.JWT_SECRET || 'assetpulse-cat-secret-2025';
+
+// Demo seed accounts (plain-text fallback — always available regardless of DB state)
 const DEMO_USERS = {
-  'dealer@assetpulse.com': { password: 'cat1234', role: 'dealer' },
-  'client@assetpulse.com': { password: 'cat1234', role: 'client' },
+  'dealer@assetpulse.com': { password: 'cat1234', role: 'dealer', name: 'Demo Dealer' },
+  'client@assetpulse.com': { password: 'cat1234', role: 'client', name: 'Demo Client' },
 };
 
-app.post('/api/auth/login', (req, res) => {
+function signToken(payload) {
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: '8h' });
+}
+
+// POST /api/auth/signup
+app.post('/api/auth/signup', async (req, res) => {
+  const { email, password, role, name } = req.body || {};
+  if (!email || !password || !role) return res.status(400).json({ error: 'email, password, and role are required' });
+  if (!['dealer', 'client'].includes(role)) return res.status(400).json({ error: 'role must be dealer or client' });
+  if (password.length < 6) return res.status(400).json({ error: 'password must be at least 6 characters' });
+  if (DEMO_USERS[email]) return res.status(409).json({ error: 'Email already registered' });
+
+  try {
+    const existing = await pool.query('SELECT 1 FROM users WHERE email=$1', [email]);
+    if (existing.rowCount) return res.status(409).json({ error: 'Email already registered' });
+
+    const hash = await bcrypt.hash(password, 10);
+    const result = await pool.query(
+      `INSERT INTO users (email, password_hash, role, name) VALUES ($1,$2,$3,$4) RETURNING user_id, email, role, name`,
+      [email.toLowerCase().trim(), hash, role, (name || '').trim() || email.split('@')[0]],
+    );
+    const user = result.rows[0];
+    const token = signToken({ email: user.email, role: user.role, name: user.name });
+    res.status(201).json({ token, role: user.role, email: user.email, name: user.name });
+  } catch (err) {
+    console.error('signup error', err.message);
+    res.status(500).json({ error: 'Signup failed. Please try again.' });
+  }
+});
+
+// POST /api/auth/login
+app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body || {};
-  const user = DEMO_USERS[email];
-  if (!user || user.password !== password)
-    return res.status(401).json({ error: 'Invalid credentials' });
-  const token = jwt.sign({ email, role: user.role }, JWT_SECRET, { expiresIn: '8h' });
-  res.json({ token, role: user.role, email });
+  if (!email || !password) return res.status(400).json({ error: 'email and password required' });
+
+  // Check demo accounts first (plain-text)
+  const demo = DEMO_USERS[email];
+  if (demo && demo.password === password) {
+    const token = signToken({ email, role: demo.role, name: demo.name });
+    return res.json({ token, role: demo.role, email, name: demo.name });
+  }
+
+  // Check DB users (bcrypt)
+  try {
+    const result = await pool.query(
+      'SELECT email, password_hash, role, name FROM users WHERE email=$1',
+      [email.toLowerCase().trim()],
+    );
+    if (!result.rowCount) return res.status(401).json({ error: 'Invalid email or password' });
+    const user = result.rows[0];
+    const match = await bcrypt.compare(password, user.password_hash);
+    if (!match) return res.status(401).json({ error: 'Invalid email or password' });
+    const token = signToken({ email: user.email, role: user.role, name: user.name });
+    return res.json({ token, role: user.role, email: user.email, name: user.name });
+  } catch (err) {
+    console.error('login error', err.message);
+    res.status(500).json({ error: 'Login failed. Please try again.' });
+  }
 });
 
 // Middleware: verify JWT if Authorization header present; attach req.user.
@@ -820,8 +880,8 @@ app.get('/api/geofence/status', q(async () => {
 
 // ---- Reallocation Advisor Agent (Anthropic tool-calling) ---------------------
 app.post('/api/optimization/agent-recommend', requireAuth(), q(async (req) => {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    throw new Error('ANTHROPIC_API_KEY not configured');
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY not configured');
   }
 
   const lesseeId = req.body?.lessee_id || null;
@@ -863,119 +923,105 @@ app.post('/api/optimization/agent-recommend', requireAuth(), q(async (req) => {
     manufacturer_threshold_hrs: Number(r.manufacturer_threshold_hrs),
   }));
 
-  const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+  if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY not configured');
 
-  const tools = [
+  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+
+  const functionDeclarations = [
     {
       name: 'compute_net_benefit',
-      description: 'Calculate net financial benefit of moving equipment from one site to another, factoring transport cost and projected utilization gain.',
-      input_schema: {
+      description: 'Calculate net financial benefit of moving equipment from one site to another, accounting for transport cost and projected utilisation gain over 7 days.',
+      parameters: {
         type: 'object',
         properties: {
-          equipment_id: { type: 'string' },
-          from_site: { type: 'string' },
-          to_site: { type: 'string' },
-          from_lat: { type: 'number' },
-          from_lon: { type: 'number' },
-          to_lat: { type: 'number' },
-          to_lon: { type: 'number' },
-          daily_rate: { type: 'number' },
-          current_util_pct: { type: 'number' },
-          target_util_pct: { type: 'number' },
+          equipment_id:     { type: 'string',  description: 'Equipment identifier' },
+          from_lat:         { type: 'number',  description: 'Source site latitude' },
+          from_lon:         { type: 'number',  description: 'Source site longitude' },
+          to_lat:           { type: 'number',  description: 'Destination site latitude' },
+          to_lon:           { type: 'number',  description: 'Destination site longitude' },
+          daily_rate:       { type: 'number',  description: 'Equipment daily rental rate (AUD)' },
+          current_util_pct: { type: 'number',  description: 'Current utilisation percent (0-100)' },
+          target_util_pct:  { type: 'number',  description: 'Expected utilisation at destination (0-100)' },
         },
         required: ['equipment_id', 'from_lat', 'from_lon', 'to_lat', 'to_lon', 'daily_rate', 'current_util_pct', 'target_util_pct'],
       },
     },
     {
       name: 'save_recommendation',
-      description: 'Persist a reallocation recommendation to the database.',
-      input_schema: {
+      description: 'Persist a reallocation recommendation to the database when net_benefit is positive.',
+      parameters: {
         type: 'object',
         properties: {
-          equipment_id: { type: 'string' },
-          from_site_id: { type: 'string' },
-          to_site_id: { type: 'string' },
-          distance_km: { type: 'number' },
-          net_benefit: { type: 'number' },
-          reasoning: { type: 'string' },
+          equipment_id:  { type: 'string', description: 'Equipment identifier' },
+          from_site_id:  { type: 'string', description: 'Source site ID' },
+          to_site_id:    { type: 'string', description: 'Destination site ID' },
+          distance_km:   { type: 'number', description: 'Travel distance in km' },
+          net_benefit:   { type: 'number', description: 'Net financial benefit in AUD' },
+          reasoning:     { type: 'string', description: 'One-sentence explanation of the move' },
         },
         required: ['equipment_id', 'from_site_id', 'to_site_id', 'distance_km', 'net_benefit', 'reasoning'],
       },
     },
   ];
 
-  const systemPrompt = `You are an industrial fleet reallocation advisor for Caterpillar AssetPulse.
-Analyse the provided fleet data (equipment, sites, utilization) and identify 2-3 high-impact reallocation opportunities.
-For each, use compute_net_benefit to calculate the financial case, then use save_recommendation to persist it.
-Be concise — focus on equipment with low utilisation that could move to high-demand sites.
-Always call save_recommendation after each positive net_benefit.`;
+  const model = genAI.getGenerativeModel({
+    model: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+    tools: [{ functionDeclarations }],
+    systemInstruction: `You are an industrial fleet reallocation advisor for Caterpillar AssetPulse.
+Analyse the fleet data and identify 2-3 high-impact reallocation opportunities.
+For each candidate: call compute_net_benefit first, then call save_recommendation only if net_benefit > 0.
+Focus on equipment with the lowest utilisation that can move to sites with higher demand.`,
+  });
 
-  const messages = [
-    {
-      role: 'user',
-      content: `Fleet data (active equipment with 7-day avg utilization):\n${JSON.stringify(fleetContext, null, 2)}\n\nAnalyse and generate reallocation recommendations.`,
-    },
-  ];
-
+  const chat = model.startChat();
   const saved = [];
+  let summary = 'Analysis complete.';
   let loopCount = 0;
   const MAX_LOOPS = 10;
 
+  let response = await chat.sendMessage(
+    `Fleet data (active equipment, 7-day avg utilisation):\n${JSON.stringify(fleetContext, null, 2)}\n\nAnalyse and generate reallocation recommendations.`,
+  );
+
   while (loopCount < MAX_LOOPS) {
     loopCount++;
-    const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-5',
-      max_tokens: 2048,
-      system: systemPrompt,
-      tools,
-      messages,
-    });
+    const calls = response.response.functionCalls();
 
-    messages.push({ role: 'assistant', content: response.content });
+    if (!calls || calls.length === 0) {
+      summary = response.response.text() || 'Analysis complete.';
+      break;
+    }
 
-    if (response.stop_reason === 'end_turn') break;
-    if (response.stop_reason !== 'tool_use') break;
-
-    const toolResults = [];
-    for (const block of response.content) {
-      if (block.type !== 'tool_use') continue;
-
+    const parts = [];
+    for (const call of calls) {
       let result;
-      if (block.name === 'compute_net_benefit') {
-        const input = block.input;
+      if (call.name === 'compute_net_benefit') {
+        const a = call.args;
         const calc = computeNetBenefit({
-          fromLat: input.from_lat, fromLon: input.from_lon,
-          toLat: input.to_lat, toLon: input.to_lon,
-          dailyRate: input.daily_rate,
-          currentUtilPct: input.current_util_pct,
-          targetUtilPct: input.target_util_pct,
+          fromLat: a.from_lat, fromLon: a.from_lon,
+          toLat: a.to_lat,    toLon: a.to_lon,
+          dailyRate: a.daily_rate,
+          currentUtilPct: a.current_util_pct,
+          targetUtilPct: a.target_util_pct,
         });
-        result = { ...calc, equipment_id: input.equipment_id };
-      } else if (block.name === 'save_recommendation') {
-        const input = block.input;
+        result = { ...calc, equipment_id: a.equipment_id };
+      } else if (call.name === 'save_recommendation') {
+        const a = call.args;
         await pool.query(
           `INSERT INTO reallocation_recommendations
            (equipment_id, from_site_id, to_site_id, distance_km, net_benefit, reasoning, source)
            VALUES ($1, $2, $3, $4, $5, $6, 'agent')
            ON CONFLICT DO NOTHING`,
-          [input.equipment_id, input.from_site_id, input.to_site_id,
-           input.distance_km, input.net_benefit, input.reasoning],
+          [a.equipment_id, a.from_site_id, a.to_site_id, a.distance_km, a.net_benefit, a.reasoning],
         );
-        saved.push({ equipment_id: input.equipment_id, net_benefit: input.net_benefit, reasoning: input.reasoning });
+        saved.push({ equipment_id: a.equipment_id, net_benefit: a.net_benefit, reasoning: a.reasoning });
         result = { ok: true, saved: true };
       }
-
-      toolResults.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(result) });
+      parts.push({ functionResponse: { name: call.name, response: result } });
     }
 
-    messages.push({ role: 'user', content: toolResults });
+    response = await chat.sendMessage(parts);
   }
-
-  // Extract final text summary from last assistant message
-  const lastMsg = messages[messages.length - 1];
-  const summary = (Array.isArray(lastMsg?.content)
-    ? lastMsg.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
-    : '') || 'Analysis complete.';
 
   return { ok: true, recommendations_saved: saved.length, saved, summary };
 }));
