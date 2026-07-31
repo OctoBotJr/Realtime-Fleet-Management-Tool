@@ -528,3 +528,104 @@ input.picker::placeholder { color: var(--muted); }
   align-items: center;
   margin-bottom: 8px;
 }
+
+/* ---- login page ---- */
+.login-page {
+  min-height: 100%;
+  display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(circle at 50% 0%, #2E2725 0%, #1A1A1A 65%);
+  padding: 40px 20px;
+}
+.login-card {
+  background: var(--cat-charcoal);
+  border: var(--hairline);
+  border-top: 3px solid var(--cat-yellow);
+  border-radius: var(--radius);
+  padding: 32px 36px;
+  width: 100%; max-width: 420px;
+}
+.login-card__header {
+  display: flex; align-items: center; gap: 14px;
+  margin-bottom: 28px;
+}
+.login-hex {
+  width: 40px; height: 46px;
+  background: var(--cat-yellow);
+  clip-path: polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%);
+  flex: none;
+  animation: hexPulse 3s ease-in-out infinite;
+}
+.login-card__title {
+  font-family: var(--font-display); font-weight: 700; font-size: 32px;
+  text-transform: uppercase; letter-spacing: 0.05em; line-height: 1;
+}
+.login-card__sub {
+  font-family: var(--font-label); text-transform: uppercase;
+  letter-spacing: 0.16em; font-size: 10px; color: var(--cat-yellow); margin-top: 3px;
+}
+.login-form { display: flex; flex-direction: column; gap: 14px; }
+.login-form__field { display: flex; flex-direction: column; gap: 5px; }
+.login-input {
+  background: var(--cat-black); color: var(--cat-off-white);
+  border: var(--hairline); border-radius: var(--radius);
+  font-family: var(--font-data); font-size: 13px; padding: 8px 12px;
+  outline: none; width: 100%;
+}
+.login-input:focus { border-color: var(--cat-yellow); }
+.login-input::placeholder { color: var(--muted); }
+.login-submit { width: 100%; padding: 10px; font-size: 13px; margin-top: 4px; }
+.login-demo {
+  margin-top: 24px; padding-top: 20px;
+  border-top: var(--hairline);
+}
+.login-demo-card {
+  width: 100%; text-align: left;
+  background: var(--cat-black);
+  border: var(--hairline);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  cursor: pointer; color: var(--cat-off-white);
+  transition: border-color 0.12s;
+}
+.login-demo-card:hover:not(:disabled) { border-color: var(--cat-yellow); }
+.login-card__footer {
+  margin-top: 24px; font-size: 11px; color: var(--muted);
+  letter-spacing: 0.06em; text-align: center;
+}
+
+/* ---- role badge (nameplate) ---- */
+.role-badge {
+  font-family: var(--font-label); text-transform: uppercase;
+  letter-spacing: 0.08em; font-size: 10px; font-weight: 700;
+  padding: 3px 8px; border-radius: 2px;
+  background: rgba(255,205,17,0.15); border: 1px solid rgba(255,205,17,0.35);
+  color: var(--cat-yellow);
+}
+
+/* ---- geofence badge ---- */
+.geo-badge {
+  font-family: var(--font-data); font-size: 9px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.05em;
+  padding: 2px 5px; border-radius: 2px;
+}
+.geo-badge--in {
+  background: rgba(61,139,95,0.18); border: 1px solid var(--status-good);
+  color: var(--status-good);
+}
+.geo-badge--out {
+  background: rgba(192,57,43,0.18); border: 1px solid var(--status-critical);
+  color: var(--status-critical); animation: faultBlink 1.4s ease-in-out infinite;
+}
+@keyframes faultBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+/* ---- fault badge (notification counter) ---- */
+.fault-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px;
+  background: var(--status-critical); border-radius: 9px;
+  font-family: var(--font-data); font-size: 10px; font-weight: 700;
+  color: #fff; padding: 0 4px; margin-left: 8px;
+}

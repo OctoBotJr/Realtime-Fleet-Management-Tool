@@ -2,8 +2,19 @@ import { useEffect, useState } from 'react';
 
 const BASE = 'http://localhost:4000';
 
+// ---- JWT token storage -------------------------------------------------------
+export const getToken = () => localStorage.getItem('ap_token');
+export const getRole = () => localStorage.getItem('ap_role');
+export const setAuth = (token, role) => { localStorage.setItem('ap_token', token); localStorage.setItem('ap_role', role); };
+export const clearAuth = () => { localStorage.removeItem('ap_token'); localStorage.removeItem('ap_role'); };
+
+function authHeaders(extra = {}) {
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}`, ...extra } : { ...extra };
+}
+
 export async function get(path) {
-  const res = await fetch(BASE + path);
+  const res = await fetch(BASE + path, { headers: authHeaders() });
   if (!res.ok) throw new Error(`${path} -> ${res.status}`);
   return res.json();
 }
@@ -44,7 +55,7 @@ export const num = (n, d = 1) => Number(n || 0).toFixed(d);
 export async function post(path, body) {
   const res = await fetch(BASE + path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`${path} -> ${res.status}`);
@@ -54,7 +65,7 @@ export async function post(path, body) {
 export async function patch(path, body) {
   const res = await fetch(BASE + path, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`${path} -> ${res.status}`);

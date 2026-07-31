@@ -1,12 +1,16 @@
-// Worker 1 - live telemetry.
-// Every tick: for each rented equipment, accumulate today's telemetry_daily row
-// via INSERT ... ON CONFLICT DO UPDATE, and update the equipment's live position.
+// Worker 1 - live telemetry producer.
+// Every tick: reads rented equipment from Postgres, generates a telemetry
+// increment, publishes to Kafka topic 'telemetry.raw'. A separate consumer
+// (workers/consumers/telemetry_consumer.js) writes the messages to Postgres.
 
 const { pool } = require('../lib/db');
 const { getProfile, tickIncrement, jitterPosition } = require('../lib/telemetry_model');
+const { kafka } = require('../lib/kafka_client');
 
 const INTERVAL = Number(process.env.TELEMETRY_INTERVAL_MS || 30000);
-const log = (...a) => console.log(new Date().toISOString(), ...a);
+const log = (...a) => console.log(new Date().toISOString(), '[telemetry-producer]', ...a);
+
+const producer = kafka.producer();
 
 async function tick() {
   try {
@@ -22,41 +26,60 @@ async function tick() {
         LEFT JOIN sites s ON s.site_id = r.site_id
        WHERE e.status = 'rented'`);
 
-    let updated = 0;
-    for (const row of rows) {
+    if (!rows.length) {
+      log('no rented equipment, skipping tick');
+      return;
+    }
+
+    const messages = rows.map((row) => {
       const profile = getProfile(row.type);
       const inc = tickIncrement({ profile, rng: Math.random });
       const baseLat = row.site_lat ?? row.current_latitude;
       const baseLng = row.site_lng ?? row.current_longitude;
       const pos = jitterPosition(baseLat, baseLng, Math.random);
 
-      await pool.query(
-        `INSERT INTO telemetry_daily(equipment_id,rental_id,date,engine_hrs,idle_hrs,fuel_burn_liters,latitude,longitude)
-         VALUES($1,$2,CURRENT_DATE,$3,$4,$5,$6,$7)
-         ON CONFLICT (equipment_id,date) DO UPDATE SET
-           engine_hrs = telemetry_daily.engine_hrs + EXCLUDED.engine_hrs,
-           idle_hrs = telemetry_daily.idle_hrs + EXCLUDED.idle_hrs,
-           fuel_burn_liters = telemetry_daily.fuel_burn_liters + EXCLUDED.fuel_burn_liters,
-           latitude = EXCLUDED.latitude, longitude = EXCLUDED.longitude,
-           rental_id = COALESCE(telemetry_daily.rental_id, EXCLUDED.rental_id),
-           updated_at = NOW()`,
-        [row.equipment_id, row.rental_id, inc.engine_hrs, inc.idle_hrs, inc.fuel_burn_liters,
-         pos.latitude, pos.longitude]
-      );
-      await pool.query(
-        'UPDATE equipment SET current_latitude=$1, current_longitude=$2 WHERE equipment_id=$3',
-        [pos.latitude, pos.longitude, row.equipment_id]
-      );
-      updated++;
-    }
-    log(`telemetry tick: updated ${updated} rented equipment`);
-  } catch (e) {
-    log('telemetry tick ERROR:', e.message);
+      return {
+        key: row.equipment_id,
+        value: JSON.stringify({
+          equipment_id: row.equipment_id,
+          rental_id: row.rental_id,
+          date: new Date().toISOString().split('T')[0],
+          engine_hrs: inc.engine_hrs,
+          idle_hrs: inc.idle_hrs,
+          fuel_burn_liters: inc.fuel_burn_liters,
+          latitude: pos.latitude,
+          longitude: pos.longitude,
+          generated_at: new Date().toISOString(),
+        }),
+      };
+    });
+
+    await producer.send({ topic: 'telemetry.raw', messages });
+    log(`published ${messages.length} readings`);
+  } catch (err) {
+    log('tick error:', err.message);
   }
 }
 
-log(`telemetry_worker started, interval ${INTERVAL}ms`);
-tick();
-const timer = setInterval(tick, INTERVAL);
-process.on('SIGINT', () => { clearInterval(timer); pool.end().finally(() => process.exit(0)); });
-process.on('SIGTERM', () => { clearInterval(timer); pool.end().finally(() => process.exit(0)); });
+async function run() {
+  await producer.connect();
+  log('connected to Kafka');
+
+  tick();
+  const timer = setInterval(tick, INTERVAL);
+
+  const shutdown = async () => {
+    clearInterval(timer);
+    await producer.disconnect();
+    await pool.end();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+log(`starting, interval ${INTERVAL}ms`);
+run().catch((err) => {
+  console.error(new Date().toISOString(), '[telemetry-producer] fatal:', err);
+  process.exit(1);
+});

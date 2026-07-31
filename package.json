@@ -13,15 +13,20 @@
     "worker:fault": "node workers/fault_worker.js",
     "worker:anomaly": "node workers/anomaly_worker.js",
     "workers": "concurrently -n telemetry,fault,anomaly -c green,yellow,cyan \"node workers/telemetry_worker.js\" \"node workers/fault_worker.js\" \"node workers/anomaly_worker.js\"",
+    "producers": "concurrently -n tel-prod,fault-prod,anom-prod -c green,yellow,cyan \"node workers/telemetry_worker.js\" \"node workers/fault_worker.js\" \"node workers/anomaly_worker.js\"",
+    "consumers": "concurrently -n tel-cons,fault-cons,anom-cons -c blue,magenta,white \"node workers/consumers/telemetry_consumer.js\" \"node workers/consumers/fault_consumer.js\" \"node workers/consumers/anomaly_consumer.js\"",
+    "kafka-pipeline": "concurrently -n tel-cons,fault-cons,anom-cons,tel-prod,fault-prod,anom-prod -c blue,magenta,white,green,yellow,cyan \"node workers/consumers/telemetry_consumer.js\" \"node workers/consumers/fault_consumer.js\" \"node workers/consumers/anomaly_consumer.js\" \"node workers/telemetry_worker.js\" \"node workers/fault_worker.js\" \"node workers/anomaly_worker.js\"",
     "forecast": "python3 services/demand_forecast.py",
     "optimize": "python3 services/cost_optimizer.py",
     "predict-downtime": "python3 services/downtime_predictor.py",
-    "predict-downtime-retrain": "python3 services/downtime_predictor.py --retrain"
+    "predict-downtime-retrain": "python3 services/downtime_predictor.py --retrain",
+    "anomaly-isolation": "python3 services/isolation_forest_anomalies.py"
   },
   "dependencies": {
     "@faker-js/faker": "^9.0.0",
     "concurrently": "^9.0.0",
     "dotenv": "^16.4.0",
+    "kafkajs": "^2.2.4",
     "pg": "^8.13.0"
   }
 }

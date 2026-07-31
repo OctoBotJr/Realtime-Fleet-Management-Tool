@@ -1,10 +1,14 @@
-import { NavLink, Link, useLocation } from 'react-router-dom';
-import { fmtTime } from '../api.js';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { fmtTime, clearAuth, getRole } from '../api.js';
 
 export default function Nameplate({ lastUpdated }) {
   const loc = useLocation();
+  const nav = useNavigate();
   const isDealer = loc.pathname.startsWith('/dealer');
   const isClient = loc.pathname.startsWith('/client');
+  const role = getRole();
+
+  const logout = () => { clearAuth(); nav('/login'); };
 
   return (
     <header className="nameplate">
@@ -23,6 +27,13 @@ export default function Nameplate({ lastUpdated }) {
             className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
           >
             Dashboard
+          </NavLink>
+          <NavLink
+            to="/overview"
+            className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+            style={({ isActive }) => isActive ? {} : { color: 'var(--cat-yellow)', opacity: 0.8 }}
+          >
+            Overview
           </NavLink>
           <NavLink
             to={isDealer ? '/dealer/financials' : '/client/financials'}
@@ -48,18 +59,22 @@ export default function Nameplate({ lastUpdated }) {
             </>
           )}
 
-          <div className="nav-divider" aria-hidden="true" />
-          <Link to="/" className="nav-switch">
-            Switch to {isDealer ? 'Client' : 'Dealer'} View
-          </Link>
         </nav>
       )}
 
-      {lastUpdated && (
-        <span className="ts-badge" style={{ marginLeft: 14 }}>
-          Updated {fmtTime(lastUpdated)}
-        </span>
-      )}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginLeft: 14 }}>
+        {lastUpdated && (
+          <span className="ts-badge">Updated {fmtTime(lastUpdated)}</span>
+        )}
+        {role && (
+          <span className={`role-badge role-badge--${role}`}>
+            {role === 'dealer' ? 'Fleet Owner' : 'Client'}
+          </span>
+        )}
+        <button className="btn btn--ghost" style={{ padding: '4px 12px', fontSize: 11 }} onClick={logout}>
+          Sign Out
+        </button>
+      </div>
     </header>
   );
 }
