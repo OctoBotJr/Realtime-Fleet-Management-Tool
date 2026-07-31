@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { usePoll, money, money2, daysRemaining, fmtDate } from '../api.js';
+import { usePoll, money, money2, daysRemaining, fmtDate, post } from '../api.js';
 import { SEVERITY_MAP } from '../lib/labels.js';
 import RequestModal from '../components/RequestModal.jsx';
 import CarbonEmissions from '../components/CarbonEmissions.jsx';
@@ -78,7 +78,12 @@ function ClientContent({ lesseeId }) {
   const summary = usePoll(`/api/financials/lessee/${lesseeId}`);
   const details = usePoll(`/api/financials/lessee/${lesseeId}/details`);
   const downtimeRisk = usePoll('/api/predictions/downtime-risk', 60000);
-  const clientRecs = usePoll(`/api/optimization/recommendations/client/${lesseeId}`, 60000);
+  const [suggestV, setSuggestV] = useState(0);
+  const siteSuggestions = usePoll(`/api/optimization/lessee/${lesseeId}/site-suggestions?_v=${suggestV}`, 60000);
+  const [acceptedIds, setAcceptedIds] = useState(new Set());
+  const [declinedIds, setDeclinedIds] = useState(new Set());
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [agentResult, setAgentResult] = useState(null);
   const [reqV, setReqV] = useState(0);
   const myRequests = usePoll(`/api/requests?lesseeId=${lesseeId}&_v=${reqV}`, 30000);
   const [modalOpen, setModalOpen] = useState(false);
@@ -212,45 +217,165 @@ function ClientContent({ lesseeId }) {
         </div>
       </div>
 
-      {/* reallocation — equipment heading to your sites */}
+      {/* reallocation — equipment rebalancing across lessee's own sites */}
       <div className="section">
         <div className="section__head">
           <span className="section__title">
-            Equipment Incoming to Your Sites ({(clientRecs.data || []).length})
+            Equipment Reallocation Across Your Sites
+            {(siteSuggestions.data || []).length > 0 && (
+              <span style={{ color: 'var(--status-warning)', marginLeft: 8, fontSize: 13 }}>
+                — {(siteSuggestions.data || []).length} suggestion{(siteSuggestions.data || []).length !== 1 ? 's' : ''}
+              </span>
+            )}
           </span>
+          <button
+            className="btn btn--ghost"
+            style={{ padding: '4px 12px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 6 }}
+            onClick={async () => {
+              setAgentRunning(true); setAgentResult(null);
+              try {
+                const res = await post('/api/optimization/agent-recommend', { lessee_id: lesseeId });
+                setAgentResult(res);
+                setSuggestV((v) => v + 1);
+              } catch (err) {
+                setAgentResult({ error: err.message });
+              } finally {
+                setAgentRunning(false);
+              }
+            }}
+            disabled={agentRunning}
+          >
+            <span style={{ color: 'var(--cat-yellow)' }}>✦</span>
+            {agentRunning ? 'Agent thinking…' : 'Ask AI Agent'}
+          </button>
         </div>
-        {clientRecs.loading ? (
-          <div className="panel panel__body muted">Loading…</div>
-        ) : (clientRecs.data || []).length === 0 ? (
-          <div className="panel panel__body muted">No equipment currently being reallocated to your sites.</div>
+        {agentResult && (
+          <div style={{ marginBottom: 8, padding: '10px 14px', background: 'var(--cat-charcoal)', border: '1px solid var(--cat-steel)', borderLeft: '3px solid var(--cat-yellow)', borderRadius: 3, fontSize: 12 }}>
+            {agentResult.error ? (
+              <span className="err">{agentResult.error}</span>
+            ) : (
+              <>
+                <span style={{ color: 'var(--cat-yellow)', fontWeight: 700 }}>AI Agent</span>
+                {' · '}
+                {agentResult.recommendations_saved} recommendation{agentResult.recommendations_saved !== 1 ? 's' : ''} saved
+                {agentResult.summary && <div style={{ marginTop: 6, color: 'var(--muted)', fontStyle: 'italic' }}>{agentResult.summary.slice(0, 200)}</div>}
+              </>
+            )}
+          </div>
+        )}
+        {siteSuggestions.loading ? (
+          <div className="panel panel__body muted">Analysing site utilisation…</div>
+        ) : (siteSuggestions.data || []).length === 0 ? (
+          <div className="panel panel__body muted">
+            {/* Single-site lessees or balanced multi-site fleets reach here */}
+            All sites are balanced — no reallocation needed, or you have a single active site.
+          </div>
         ) : (
           <div style={{ maxHeight: 480, overflowY: 'auto', paddingRight: 4 }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {(clientRecs.data || []).slice(0, 10).map((rec) => (
-                <div key={rec.recommendation_id} style={{
-                  background: 'var(--cat-charcoal)',
-                  border: '1px solid var(--cat-steel)',
-                  borderLeft: '3px solid var(--cat-yellow)',
-                  borderRadius: 'var(--radius)',
-                  padding: '12px 14px',
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
-                    <div>
-                      <span className="data" style={{ fontWeight: 700, fontSize: 15 }}>{rec.equipment_id}</span>
-                      <span className="lbl" style={{ marginLeft: 8 }}>{rec.equipment_type}</span>
+              {(siteSuggestions.data || []).slice(0, 10).map((s) => {
+                const gapColor = s.util_gap > 40
+                  ? 'var(--status-critical)'
+                  : s.util_gap > 20
+                    ? 'var(--status-warning)'
+                    : 'var(--cat-yellow)';
+
+                // Sites with identical names get the site ID shown to disambiguate
+                const cardKey = `${s.equipment_id}-${s.from_site_id}`;
+                const fromLabel = s.from_site_name;
+                const toLabel = s.to_site_name === s.from_site_name
+                  ? `${s.to_site_name} (${s.to_site_id})`
+                  : s.to_site_name;
+                const fromLabelFull = s.to_site_name === s.from_site_name
+                  ? `${s.from_site_name} (${s.from_site_id})`
+                  : fromLabel;
+
+                return (
+                  <div key={`${s.equipment_id}-${s.from_site_id}`} style={{
+                    background: 'var(--cat-charcoal)',
+                    border: '1px solid var(--cat-steel)',
+                    borderLeft: `3px solid ${gapColor}`,
+                    borderRadius: 'var(--radius)',
+                    padding: '12px 14px',
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className="data" style={{ fontWeight: 700, fontSize: 15 }}>{s.equipment_id}</span>
+                        <span className="lbl">{s.equipment_type}</span>
+                      </div>
+                      <span style={{ color: gapColor, fontFamily: 'var(--font-data)', fontSize: 13, fontWeight: 700 }}>
+                        +{s.util_gap.toFixed(0)}% utilisation gap
+                      </span>
                     </div>
-                    <span style={{ color: 'var(--cat-yellow)', fontFamily: 'var(--font-data)', fontSize: 14, fontWeight: 700 }}>
-                      +{money(rec.net_benefit)} saving
-                    </span>
+
+                    {/* From → To visualisation */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                      {/* From site */}
+                      <div style={{ flex: 1, background: 'rgba(0,0,0,0.25)', borderRadius: 'var(--radius)', padding: '8px 10px' }}>
+                        <div className="lbl" style={{ marginBottom: 4 }}>Low demand — move from</div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{fromLabelFull}</div>
+                        <div style={{ marginTop: 6 }}>
+                          <div style={{ height: 5, background: 'var(--cat-steel)', borderRadius: 2, overflow: 'hidden', marginBottom: 3 }}>
+                            <div style={{ width: `${Math.min(s.from_site_util_pct, 100)}%`, height: '100%', background: 'var(--status-warning)', borderRadius: 2 }} />
+                          </div>
+                          <span className="data" style={{ fontSize: 11, color: 'var(--muted)' }}>
+                            {s.from_site_util_pct.toFixed(0)}% site avg · {s.equip_util_pct.toFixed(0)}% this unit
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Arrow */}
+                      <div style={{ fontSize: 18, color: gapColor, flexShrink: 0 }}>›</div>
+
+                      {/* To site */}
+                      <div style={{ flex: 1, background: 'rgba(0,0,0,0.25)', borderRadius: 'var(--radius)', padding: '8px 10px', borderLeft: `2px solid ${gapColor}` }}>
+                        <div className="lbl" style={{ marginBottom: 4 }}>High demand — move to</div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{toLabel}</div>
+                        <div style={{ marginTop: 6 }}>
+                          <div style={{ height: 5, background: 'var(--cat-steel)', borderRadius: 2, overflow: 'hidden', marginBottom: 3 }}>
+                            <div style={{ width: `${Math.min(s.to_site_util_pct, 100)}%`, height: '100%', background: gapColor, borderRadius: 2 }} />
+                          </div>
+                          <span className="data" style={{ fontSize: 11, color: 'var(--muted)' }}>
+                            {s.to_site_util_pct.toFixed(0)}% site avg
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: 11, color: 'var(--muted)', fontStyle: 'italic', marginBottom: 10 }}>
+                      {s.from_site_equipment_count} unit{s.from_site_equipment_count !== 1 ? 's' : ''} at {fromLabelFull}. Rebalancing would reduce idle cost and increase productive hours at {toLabel}.
+                    </div>
+
+                    {/* Accept / Decline */}
+                    {acceptedIds.has(cardKey) ? (
+                      <span style={{ color: 'var(--status-good)', fontSize: 12, fontWeight: 700 }}>✓ Reallocation Requested</span>
+                    ) : declinedIds.has(cardKey) ? (
+                      <span style={{ color: 'var(--muted)', fontSize: 12 }}>Declined</span>
+                    ) : (
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button className="btn btn--yellow" style={{ padding: '4px 14px', fontSize: 11 }}
+                          onClick={async () => {
+                            try {
+                              await post(`/api/optimization/lessee/${lesseeId}/site-suggestions/accept`, {
+                                equipment_id: s.equipment_id,
+                                from_site_id: s.from_site_id,
+                                to_site_id: s.to_site_id,
+                                reasoning: `Lessee accepted: move ${s.equipment_id} from ${fromLabelFull} (${s.from_site_util_pct.toFixed(0)}% util) to ${toLabel} (${s.to_site_util_pct.toFixed(0)}% util)`,
+                              });
+                              setAcceptedIds((prev) => new Set([...prev, cardKey]));
+                            } catch (_) {}
+                          }}>
+                          Accept
+                        </button>
+                        <button className="btn btn--ghost" style={{ padding: '4px 14px', fontSize: 11 }}
+                          onClick={() => setDeclinedIds((prev) => new Set([...prev, cardKey]))}>
+                          Decline
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
-                    <strong style={{ color: 'var(--cat-off-white)' }}>Heading to:</strong> {rec.to_site_name}
-                    {rec.from_site_name && <span> · from {rec.from_site_name}</span>}
-                    <span> · {Number(rec.distance_km).toFixed(1)} km</span>
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--muted)', fontStyle: 'italic' }}>{rec.reasoning}</div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

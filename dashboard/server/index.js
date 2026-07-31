@@ -5,6 +5,9 @@ import dotenv from 'dotenv';
 import { exec } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join, resolve } from 'path';
+import jwt from 'jsonwebtoken';
+import Anthropic from '@anthropic-ai/sdk';
+import { haversineKm, computeNetBenefit } from './lib/reallocation_math.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = resolve(__dir, '../..');
@@ -38,6 +41,42 @@ const q = (handler) => async (req, res) => {
   try { res.json(await handler(req)); }
   catch (e) { console.error(`${req.method} ${req.originalUrl} ->`, e.message); res.status(500).json({ error: e.message }); }
 };
+
+// ---- JWT auth -----------------------------------------------------------------
+const JWT_SECRET = process.env.JWT_SECRET || 'assetpulse-cat-secret-2025';
+const DEMO_USERS = {
+  'dealer@assetpulse.com': { password: 'cat1234', role: 'dealer' },
+  'client@assetpulse.com': { password: 'cat1234', role: 'client' },
+};
+
+app.post('/api/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  const user = DEMO_USERS[email];
+  if (!user || user.password !== password)
+    return res.status(401).json({ error: 'Invalid credentials' });
+  const token = jwt.sign({ email, role: user.role }, JWT_SECRET, { expiresIn: '8h' });
+  res.json({ token, role: user.role, email });
+});
+
+// Middleware: verify JWT if Authorization header present; attach req.user.
+// Routes can call requireAuth() to enforce auth; for now all existing routes remain open.
+function verifyToken(req) {
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Bearer ')) return null;
+  try { return jwt.verify(auth.slice(7), JWT_SECRET); } catch (_) { return null; }
+}
+
+function requireAuth(role) {
+  return (req, res, next) => {
+    const user = verifyToken(req);
+    if (!user) return res.status(401).json({ error: 'Authentication required' });
+    if (role && user.role !== role) return res.status(403).json({ error: 'Insufficient role' });
+    req.user = user;
+    next();
+  };
+}
+// Attach user info (soft — no rejection) so handlers can inspect role if needed.
+app.use((req, _res, next) => { req.user = verifyToken(req); next(); });
 
 // ---- equipment ----------------------------------------------------------------
 app.get('/api/equipment', q(async () => (await pool.query(
@@ -397,21 +436,81 @@ app.post('/api/optimization/recommendations/:id/reject', q(async (req) => {
   return { ok: true };
 }));
 
-// Equipment heading to a lessee's sites
-app.get('/api/optimization/recommendations/client/:lesseeId', q(async (req) => (await pool.query(
-  `SELECT r.recommendation_id, r.equipment_id, e.type AS equipment_type,
-          r.from_site_id, fs.name AS from_site_name,
-          r.to_site_id, ts.name AS to_site_name,
-          r.distance_km, r.net_benefit, r.reasoning, r.status, r.created_at
-     FROM reallocation_recommendations r
-     JOIN equipment e ON e.equipment_id = r.equipment_id
-     LEFT JOIN sites fs ON fs.site_id = r.from_site_id
-     JOIN sites ts ON ts.site_id = r.to_site_id
-    WHERE r.status = 'pending'
-      AND ts.lessee_id = $1
-    ORDER BY r.net_benefit DESC`,
-  [req.params.lesseeId],
-)).rows));
+// Lessee intra-site reallocation suggestions.
+// Compares utilization across the lessee's own sites, finds equipment
+// underutilised at low-demand sites and suggests moving it to high-demand sites.
+// Returns [] for lessees with only one active site (nothing to compare).
+app.get('/api/optimization/lessee/:lesseeId/site-suggestions', q(async (req) => {
+  const result = await pool.query(
+    `WITH active_equip AS (
+       SELECT r.equipment_id, r.site_id, s.name AS site_name,
+              e.type, e.manufacturer_threshold_hrs
+         FROM rentals r
+         JOIN sites s ON s.site_id = r.site_id
+         JOIN equipment e ON e.equipment_id = r.equipment_id
+        WHERE r.status = 'active' AND s.lessee_id = $1
+     ),
+     equip_util AS (
+       SELECT ae.equipment_id, ae.site_id, ae.site_name, ae.type,
+              ae.manufacturer_threshold_hrs,
+              COALESCE(AVG(td.engine_hrs), 0) AS avg_daily_hrs
+         FROM active_equip ae
+         LEFT JOIN telemetry_daily td
+           ON td.equipment_id = ae.equipment_id AND td.date > CURRENT_DATE - 7
+        GROUP BY ae.equipment_id, ae.site_id, ae.site_name,
+                 ae.type, ae.manufacturer_threshold_hrs
+     ),
+     site_util AS (
+       SELECT site_id, site_name, COUNT(*) AS equipment_count,
+              ROUND(AVG(
+                CASE WHEN manufacturer_threshold_hrs > 0
+                  THEN avg_daily_hrs / manufacturer_threshold_hrs * 100
+                  ELSE 50 END
+              )::numeric, 1) AS avg_util_pct
+         FROM equip_util
+        GROUP BY site_id, site_name
+     )
+     SELECT eu.equipment_id,
+            eu.type AS equipment_type,
+            eu.site_id AS from_site_id,
+            eu.site_name AS from_site_name,
+            su_from.avg_util_pct AS from_site_util_pct,
+            su_from.equipment_count AS from_site_equipment_count,
+            ROUND((CASE WHEN eu.manufacturer_threshold_hrs > 0
+              THEN eu.avg_daily_hrs / eu.manufacturer_threshold_hrs * 100
+              ELSE 50 END)::numeric, 1) AS equip_util_pct,
+            best.site_id AS to_site_id,
+            best.site_name AS to_site_name,
+            best.avg_util_pct AS to_site_util_pct
+       FROM equip_util eu
+       JOIN site_util su_from ON su_from.site_id = eu.site_id
+       JOIN LATERAL (
+         SELECT site_id, site_name, avg_util_pct
+           FROM site_util
+          WHERE site_id != eu.site_id
+          ORDER BY avg_util_pct DESC
+          LIMIT 1
+       ) best ON true
+      WHERE su_from.avg_util_pct < best.avg_util_pct
+      ORDER BY (best.avg_util_pct - su_from.avg_util_pct) DESC,
+               eu.avg_daily_hrs ASC
+      LIMIT 10`,
+    [req.params.lesseeId],
+  );
+  return result.rows.map((row) => ({
+    equipment_id: row.equipment_id,
+    equipment_type: row.equipment_type,
+    from_site_id: row.from_site_id,
+    from_site_name: row.from_site_name,
+    from_site_util_pct: Number(row.from_site_util_pct),
+    from_site_equipment_count: Number(row.from_site_equipment_count),
+    equip_util_pct: Number(row.equip_util_pct),
+    to_site_id: row.to_site_id,
+    to_site_name: row.to_site_name,
+    to_site_util_pct: Number(row.to_site_util_pct),
+    util_gap: Number(row.to_site_util_pct) - Number(row.from_site_util_pct),
+  }));
+}));
 
 // ---- downtime predictions -----------------------------------------------------
 app.get('/api/downtime/predictions', q(async () => (await pool.query(
@@ -567,5 +666,345 @@ app.get('/api/predictions/downtime-risk', q(async () => {
   });
 }));
 
+// ---- isolation forest detection (on-demand run) ----------------------------
+app.get('/api/anomalies/run-isolation-forest', q(async () => {
+  const output = await runPython('isolation_forest_anomalies.py', [], 60000);
+  return { ok: true, message: output };
+}));
+
+// ---- fault acknowledge -------------------------------------------------------
+app.patch('/api/fault-events/:id/acknowledge', q(async (req) => {
+  await pool.query(
+    `UPDATE fault_events SET notified = true WHERE fault_id = $1`,
+    [req.params.id],
+  );
+  return { ok: true };
+}));
+
+// ---- site performance ranking ------------------------------------------------
+app.get('/api/sites/performance', q(async () => {
+  const result = await pool.query(`
+    WITH site_telemetry AS (
+      SELECT s.site_id, s.name AS site_name, s.latitude, s.longitude,
+             COUNT(DISTINCT r.equipment_id) AS equipment_count,
+             ROUND(COALESCE(AVG(td.engine_hrs), 0)::numeric, 2) AS avg_engine_hrs,
+             ROUND(COALESCE(AVG(td.idle_hrs), 0)::numeric, 2) AS avg_idle_hrs,
+             ROUND(COALESCE(AVG(td.fuel_burn_liters), 0)::numeric, 2) AS avg_fuel_liters,
+             ROUND(COALESCE(SUM(td.fuel_burn_liters) * 2.68, 0)::numeric, 1) AS total_co2_kg,
+             ROUND(AVG(
+               CASE WHEN e.manufacturer_threshold_hrs > 0
+                 THEN td.engine_hrs / e.manufacturer_threshold_hrs * 100
+                 ELSE 50 END
+             )::numeric, 1) AS avg_util_pct,
+             CASE WHEN AVG(
+               CASE WHEN e.manufacturer_threshold_hrs > 0
+                 THEN td.engine_hrs / e.manufacturer_threshold_hrs * 100
+                 ELSE 50 END
+             ) >= 70 THEN 'High Usage'
+             WHEN AVG(
+               CASE WHEN e.manufacturer_threshold_hrs > 0
+                 THEN td.engine_hrs / e.manufacturer_threshold_hrs * 100
+                 ELSE 50 END
+             ) >= 35 THEN 'Normal'
+             ELSE 'Low Usage' END AS usage_label
+        FROM sites s
+        JOIN rentals r ON r.site_id = s.site_id AND r.status = 'active'
+        JOIN equipment e ON e.equipment_id = r.equipment_id
+        LEFT JOIN telemetry_daily td ON td.equipment_id = r.equipment_id
+          AND td.date > CURRENT_DATE - 7
+       GROUP BY s.site_id, s.name, s.latitude, s.longitude
+    )
+    SELECT *, RANK() OVER (ORDER BY avg_util_pct DESC) AS rank
+      FROM site_telemetry
+     ORDER BY avg_util_pct DESC`);
+  return result.rows.map((r) => ({
+    ...r,
+    equipment_count: Number(r.equipment_count),
+    avg_engine_hrs: Number(r.avg_engine_hrs),
+    avg_idle_hrs: Number(r.avg_idle_hrs),
+    avg_fuel_liters: Number(r.avg_fuel_liters),
+    total_co2_kg: Number(r.total_co2_kg),
+    avg_util_pct: Number(r.avg_util_pct),
+    rank: Number(r.rank),
+  }));
+}));
+
+// ---- RFID scan ---------------------------------------------------------------
+app.post('/api/rfid/scan', q(async (req) => {
+  const { rfid_tag, equipment_id, action } = req.body || {};
+  if (!rfid_tag || !equipment_id) throw new Error('rfid_tag and equipment_id required');
+  if (!['login', 'logout'].includes(action)) throw new Error('action must be login or logout');
+
+  // Lookup operator by RFID tag
+  const opRes = await pool.query(
+    `SELECT operator_id, name FROM operators WHERE rfid_tag = $1`,
+    [rfid_tag],
+  );
+
+  let operator;
+  if (opRes.rowCount) {
+    operator = opRes.rows[0];
+  } else {
+    // Auto-register: generate an operator_id and create record with this RFID tag
+    const autoName = `Operator-${rfid_tag.slice(-6).toUpperCase()}`;
+    const countRes = await pool.query(`SELECT COUNT(*) FROM operators`);
+    const newId = `OP${String(Number(countRes.rows[0].count) + 1).padStart(3, '0')}`;
+    const newOp = await pool.query(
+      `INSERT INTO operators (operator_id, name, rfid_tag)
+       VALUES ($1, $2, $3) RETURNING operator_id, name`,
+      [newId, autoName, rfid_tag],
+    );
+    operator = newOp.rows[0];
+    operator._auto_registered = true;
+  }
+
+  // Verify equipment exists
+  const eqRes = await pool.query(
+    `SELECT equipment_id, type FROM equipment WHERE equipment_id = $1`,
+    [equipment_id],
+  );
+  if (!eqRes.rowCount) throw new Error(`Equipment ${equipment_id} not found`);
+
+  return {
+    ok: true,
+    action,
+    rfid_tag,
+    equipment_id,
+    equipment_type: eqRes.rows[0].type,
+    operator_id: operator.operator_id,
+    operator_name: operator.name,
+    auto_registered: operator._auto_registered || false,
+    scanned_at: new Date().toISOString(),
+  };
+}));
+
+// ---- geofence status ---------------------------------------------------------
+const GEOFENCE_RADIUS_KM = Number(process.env.GEOFENCE_RADIUS_KM) || 5;
+
+app.get('/api/geofence/status', q(async () => {
+  const result = await pool.query(`
+    SELECT e.equipment_id, e.type, e.current_latitude, e.current_longitude,
+           s.site_id, s.name AS site_name, s.latitude AS site_lat, s.longitude AS site_lon
+      FROM equipment e
+      LEFT JOIN LATERAL (
+        SELECT r.site_id FROM rentals r
+         WHERE r.equipment_id = e.equipment_id AND r.status = 'active'
+         ORDER BY r.check_in_date DESC LIMIT 1
+      ) act ON true
+      LEFT JOIN sites s ON s.site_id = act.site_id
+     WHERE e.current_latitude IS NOT NULL AND e.current_longitude IS NOT NULL`);
+
+  return result.rows.map((row) => {
+    const eqLat = Number(row.current_latitude);
+    const eqLon = Number(row.current_longitude);
+    const siteLat = Number(row.site_lat);
+    const siteLon = Number(row.site_lon);
+
+    if (!row.site_id || !siteLat || !siteLon) {
+      return { equipment_id: row.equipment_id, type: row.type, site_id: null, site_name: null, status: 'unassigned', distance_km: null };
+    }
+
+    const distKm = haversineKm(eqLat, eqLon, siteLat, siteLon);
+    const inRange = distKm <= GEOFENCE_RADIUS_KM;
+    return {
+      equipment_id: row.equipment_id,
+      type: row.type,
+      site_id: row.site_id,
+      site_name: row.site_name,
+      status: inRange ? 'in_range' : 'out_of_range',
+      distance_km: Math.round(distKm * 10) / 10,
+      geofence_radius_km: GEOFENCE_RADIUS_KM,
+    };
+  });
+}));
+
+// ---- Reallocation Advisor Agent (Anthropic tool-calling) ---------------------
+app.post('/api/optimization/agent-recommend', requireAuth(), q(async (req) => {
+  if (!process.env.ANTHROPIC_API_KEY) {
+    throw new Error('ANTHROPIC_API_KEY not configured');
+  }
+
+  const lesseeId = req.body?.lessee_id || null;
+
+  // Gather context: active rentals with utilization
+  const ctx = await pool.query(`
+    WITH active AS (
+      SELECT r.equipment_id, r.site_id, s.name AS site_name,
+             s.latitude, s.longitude, e.type, e.daily_rate,
+             e.manufacturer_threshold_hrs,
+             COALESCE(AVG(td.engine_hrs), 0) AS avg_daily_hrs,
+             COALESCE(AVG(td.idle_hrs), 0) AS avg_idle_hrs
+        FROM rentals r
+        JOIN sites s ON s.site_id = r.site_id
+        JOIN equipment e ON e.equipment_id = r.equipment_id
+        LEFT JOIN telemetry_daily td ON td.equipment_id = r.equipment_id AND td.date > CURRENT_DATE - 7
+       WHERE r.status = 'active' ${lesseeId ? 'AND s.lessee_id = $1' : ''}
+       GROUP BY r.equipment_id, r.site_id, s.name, s.latitude, s.longitude,
+                e.type, e.daily_rate, e.manufacturer_threshold_hrs
+    )
+    SELECT *,
+           ROUND((CASE WHEN manufacturer_threshold_hrs > 0
+             THEN avg_daily_hrs / manufacturer_threshold_hrs * 100 ELSE 50 END)::numeric, 1) AS util_pct
+      FROM active ORDER BY util_pct ASC LIMIT 20`,
+    lesseeId ? [lesseeId] : [],
+  );
+
+  const fleetContext = ctx.rows.map((r) => ({
+    equipment_id: r.equipment_id,
+    type: r.type,
+    site_id: r.site_id,
+    site_name: r.site_name,
+    latitude: Number(r.latitude),
+    longitude: Number(r.longitude),
+    daily_rate: Number(r.daily_rate),
+    avg_daily_hrs: Number(r.avg_daily_hrs).toFixed(1),
+    avg_idle_hrs: Number(r.avg_idle_hrs).toFixed(1),
+    util_pct: Number(r.util_pct),
+    manufacturer_threshold_hrs: Number(r.manufacturer_threshold_hrs),
+  }));
+
+  const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+  const tools = [
+    {
+      name: 'compute_net_benefit',
+      description: 'Calculate net financial benefit of moving equipment from one site to another, factoring transport cost and projected utilization gain.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          equipment_id: { type: 'string' },
+          from_site: { type: 'string' },
+          to_site: { type: 'string' },
+          from_lat: { type: 'number' },
+          from_lon: { type: 'number' },
+          to_lat: { type: 'number' },
+          to_lon: { type: 'number' },
+          daily_rate: { type: 'number' },
+          current_util_pct: { type: 'number' },
+          target_util_pct: { type: 'number' },
+        },
+        required: ['equipment_id', 'from_lat', 'from_lon', 'to_lat', 'to_lon', 'daily_rate', 'current_util_pct', 'target_util_pct'],
+      },
+    },
+    {
+      name: 'save_recommendation',
+      description: 'Persist a reallocation recommendation to the database.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          equipment_id: { type: 'string' },
+          from_site_id: { type: 'string' },
+          to_site_id: { type: 'string' },
+          distance_km: { type: 'number' },
+          net_benefit: { type: 'number' },
+          reasoning: { type: 'string' },
+        },
+        required: ['equipment_id', 'from_site_id', 'to_site_id', 'distance_km', 'net_benefit', 'reasoning'],
+      },
+    },
+  ];
+
+  const systemPrompt = `You are an industrial fleet reallocation advisor for Caterpillar AssetPulse.
+Analyse the provided fleet data (equipment, sites, utilization) and identify 2-3 high-impact reallocation opportunities.
+For each, use compute_net_benefit to calculate the financial case, then use save_recommendation to persist it.
+Be concise — focus on equipment with low utilisation that could move to high-demand sites.
+Always call save_recommendation after each positive net_benefit.`;
+
+  const messages = [
+    {
+      role: 'user',
+      content: `Fleet data (active equipment with 7-day avg utilization):\n${JSON.stringify(fleetContext, null, 2)}\n\nAnalyse and generate reallocation recommendations.`,
+    },
+  ];
+
+  const saved = [];
+  let loopCount = 0;
+  const MAX_LOOPS = 10;
+
+  while (loopCount < MAX_LOOPS) {
+    loopCount++;
+    const response = await anthropic.messages.create({
+      model: 'claude-sonnet-4-5',
+      max_tokens: 2048,
+      system: systemPrompt,
+      tools,
+      messages,
+    });
+
+    messages.push({ role: 'assistant', content: response.content });
+
+    if (response.stop_reason === 'end_turn') break;
+    if (response.stop_reason !== 'tool_use') break;
+
+    const toolResults = [];
+    for (const block of response.content) {
+      if (block.type !== 'tool_use') continue;
+
+      let result;
+      if (block.name === 'compute_net_benefit') {
+        const input = block.input;
+        const calc = computeNetBenefit({
+          fromLat: input.from_lat, fromLon: input.from_lon,
+          toLat: input.to_lat, toLon: input.to_lon,
+          dailyRate: input.daily_rate,
+          currentUtilPct: input.current_util_pct,
+          targetUtilPct: input.target_util_pct,
+        });
+        result = { ...calc, equipment_id: input.equipment_id };
+      } else if (block.name === 'save_recommendation') {
+        const input = block.input;
+        await pool.query(
+          `INSERT INTO reallocation_recommendations
+           (equipment_id, from_site_id, to_site_id, distance_km, net_benefit, reasoning, source)
+           VALUES ($1, $2, $3, $4, $5, $6, 'agent')
+           ON CONFLICT DO NOTHING`,
+          [input.equipment_id, input.from_site_id, input.to_site_id,
+           input.distance_km, input.net_benefit, input.reasoning],
+        );
+        saved.push({ equipment_id: input.equipment_id, net_benefit: input.net_benefit, reasoning: input.reasoning });
+        result = { ok: true, saved: true };
+      }
+
+      toolResults.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(result) });
+    }
+
+    messages.push({ role: 'user', content: toolResults });
+  }
+
+  // Extract final text summary from last assistant message
+  const lastMsg = messages[messages.length - 1];
+  const summary = (Array.isArray(lastMsg?.content)
+    ? lastMsg.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
+    : '') || 'Analysis complete.';
+
+  return { ok: true, recommendations_saved: saved.length, saved, summary };
+}));
+
+// ---- lessee reallocation accept/decline (persist intent) ---------------------
+app.post('/api/optimization/lessee/:lesseeId/site-suggestions/accept', q(async (req) => {
+  const { equipment_id, from_site_id, to_site_id, reasoning } = req.body || {};
+  if (!equipment_id || !from_site_id || !to_site_id) throw new Error('equipment_id, from_site_id, to_site_id required');
+
+  // Compute distance
+  const siteRes = await pool.query(
+    `SELECT site_id, latitude, longitude FROM sites WHERE site_id = ANY($1)`,
+    [[from_site_id, to_site_id]],
+  );
+  const siteMap = Object.fromEntries(siteRes.rows.map((s) => [s.site_id, s]));
+  const from = siteMap[from_site_id];
+  const to = siteMap[to_site_id];
+  const distKm = (from && to) ? haversineKm(Number(from.latitude), Number(from.longitude), Number(to.latitude), Number(to.longitude)) : 0;
+
+  await pool.query(
+    `INSERT INTO reallocation_recommendations
+     (equipment_id, from_site_id, to_site_id, distance_km, net_benefit, reasoning, source, status)
+     VALUES ($1, $2, $3, $4, 0, $5, 'agent', 'accepted')`,
+    [equipment_id, from_site_id, to_site_id, Math.round(distKm), reasoning || 'Lessee-initiated reallocation request'],
+  );
+  return { ok: true };
+}));
+
+app.post('/api/optimization/lessee/:lesseeId/site-suggestions/decline', q(async (_req) => ({ ok: true })));
+
 const PORT = 4000;
-app.listen(PORT, () => console.log(`AssetPulse read-only API on http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`AssetPulse API on http://localhost:${PORT}`));
