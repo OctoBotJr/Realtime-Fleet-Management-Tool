@@ -1,0 +1,154 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================================
+   Design tokens — RGB channels so Tailwind can apply alpha via rgb(var()/a).
+   Light and dark are independently tuned: dark is NOT an inversion — elevation,
+   border contrast and accent saturation are each adjusted per theme.
+   ========================================================================== */
+:root,
+.light {
+  --canvas: 248 249 251;
+  --surface: 255 255 255;
+  --surface-2: 244 245 248;
+  --border: 228 230 235;
+  --border-strong: 209 213 220;
+  --ink: 17 18 22;
+  --muted: 90 96 106;
+  --faint: 146 151 161;
+
+  --accent: 0 112 224;
+  --accent-soft: 224 238 255;
+  --accent-ink: 255 255 255;
+
+  --ok: 21 148 68;
+  --warn: 183 121 8;
+  --critical: 209 42 42;
+
+  --shadow: 96 105 120;
+  color-scheme: light;
+}
+
+.dark {
+  --canvas: 9 9 11;
+  --surface: 22 22 26;
+  --surface-2: 30 31 36;
+  --border: 40 41 48;
+  --border-strong: 58 60 68;
+  --ink: 244 244 247;
+  --muted: 159 162 171;
+  --faint: 108 111 121;
+
+  --accent: 10 132 255;
+  --accent-soft: 22 42 66;
+  --accent-ink: 255 255 255;
+
+  --ok: 48 209 88;
+  --warn: 255 169 40;
+  --critical: 255 74 62;
+
+  --shadow: 0 0 0;
+  color-scheme: dark;
+}
+
+/* ============================================================================
+   Base
+   ========================================================================== */
+@layer base {
+  * {
+    border-color: rgb(var(--border));
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  @supports (font-variation-settings: normal) {
+    html {
+      font-family: 'Inter var', -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif;
+    }
+  }
+  body {
+    margin: 0;
+    background-color: rgb(var(--canvas));
+    color: rgb(var(--ink));
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11', 'ss01';
+    /* Smooth, non-jarring theme transition */
+    transition: background-color 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+      color 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  /* Cards, borders and inputs fade with the theme too */
+  .theme-fade {
+    transition: background-color 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+      color 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  ::selection {
+    background: rgb(var(--accent) / 0.22);
+  }
+  :focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgb(var(--canvas)), 0 0 0 4px rgb(var(--accent) / 0.7);
+    border-radius: 6px;
+  }
+  /* Numeric alignment for data-dense tables */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum';
+  }
+}
+
+/* ============================================================================
+   Component utilities
+   ========================================================================== */
+@layer components {
+  .glass {
+    background-color: rgb(var(--surface) / 0.72);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+  }
+  .card {
+    background-color: rgb(var(--surface));
+    border: 1px solid rgb(var(--border));
+    border-radius: 1.125rem;
+  }
+  /* subtle top-edge highlight, stronger in dark mode where shadows vanish */
+  .card-raise {
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.03), 0 1px 3px rgb(var(--shadow) / 0.4),
+      0 14px 36px -20px rgb(var(--shadow) / 0.55);
+  }
+  .hairline {
+    background-image: linear-gradient(to right, transparent, rgb(var(--border-strong) / 0.7), transparent);
+  }
+}
+
+/* Recharts theming hooks */
+.recharts-cartesian-axis-tick text {
+  fill: rgb(var(--faint));
+  font-size: 11px;
+}
+.recharts-cartesian-grid line {
+  stroke: rgb(var(--border) / 0.7);
+}
+.recharts-tooltip-wrapper:focus {
+  outline: none;
+}
+
+/* Custom scrollbar — quiet, macOS-like */
+::-webkit-scrollbar {
+  width: 11px;
+  height: 11px;
+}
+::-webkit-scrollbar-thumb {
+  background-color: rgb(var(--faint) / 0.4);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(var(--faint) / 0.65);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
