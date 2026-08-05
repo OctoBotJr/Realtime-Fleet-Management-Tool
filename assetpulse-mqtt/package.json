@@ -1,0 +1,17 @@
+{
+  "name": "assetpulse-mqtt",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "AssetPulse MQTT fleet telemetry simulation + Kafka bridge (local dev)",
+  "scripts": {
+    "provision": "node scripts/provision-devices.js",
+    "topics": "node scripts/create-topics.js",
+    "bridge": "node bridge/index.js",
+    "fleet": "node scripts/run-fleet.js"
+  },
+  "dependencies": {
+    "kafkajs": "^2.2.4",
+    "mqtt": "^5.10.1"
+  }
+}
