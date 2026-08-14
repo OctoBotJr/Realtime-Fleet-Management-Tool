@@ -1,0 +1,62 @@
+[
+  {
+    "equipment_id": "EQ0001",
+    "site_id": "site_01",
+    "type": "excavator"
+  },
+  {
+    "equipment_id": "EQ0002",
+    "site_id": "site_02",
+    "type": "bulldozer"
+  },
+  {
+    "equipment_id": "EQ0003",
+    "site_id": "site_03",
+    "type": "grader"
+  },
+  {
+    "equipment_id": "EQ0004",
+    "site_id": "site_04",
+    "type": "crane"
+  },
+  {
+    "equipment_id": "EQ0005",
+    "site_id": "site_05",
+    "type": "excavator"
+  },
+  {
+    "equipment_id": "EQ0006",
+    "site_id": "site_06",
+    "type": "bulldozer"
+  },
+  {
+    "equipment_id": "EQ0007",
+    "site_id": "site_07",
+    "type": "grader"
+  },
+  {
+    "equipment_id": "EQ0008",
+    "site_id": "site_08",
+    "type": "crane"
+  },
+  {
+    "equipment_id": "EQ0009",
+    "site_id": "site_09",
+    "type": "excavator"
+  },
+  {
+    "equipment_id": "EQ0010",
+    "site_id": "site_01",
+    "type": "bulldozer"
+  },
+  {
+    "equipment_id": "EQ0011",
+    "site_id": "site_02",
+    "type": "grader"
+  },
+  {
+    "equipment_id": "EQ0012",
+    "site_id": "site_03",
+    "type": "crane"
+  }
+]

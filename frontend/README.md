@@ -6,7 +6,7 @@ interactive on a typed mock data layer with simulated realtime.
 ## Run
 
 ```bash
-cd web
+cd frontend
 npm install
 npm run dev      # http://localhost:5180
 npm run build    # tsc --noEmit + vite build

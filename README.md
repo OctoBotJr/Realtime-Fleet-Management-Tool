@@ -37,8 +37,8 @@ Four layers: **edge/ingestion → streaming → storage + intelligence → prese
 ```mermaid
 flowchart LR
   subgraph Edge["Edge / Simulation"]
-    DW["device-worker × N<br/>(assetpulse-mqtt)"]
-    KW["DB-driven producers<br/>(workers/*.js)"]
+    DW["device-worker × N<br/>(edge/)"]
+    KW["DB-driven producers<br/>(pipeline/producers)"]
   end
 
   MOSQ["Mosquitto<br/>:1883"]
@@ -46,7 +46,7 @@ flowchart LR
 
   subgraph Stream["Streaming"]
     K[("Apache Kafka :9092<br/>telemetry.raw · faults.raw · anomalies.raw")]
-    CONS["Consumers<br/>(workers/consumers/*.js)"]
+    CONS["Consumers<br/>(pipeline/consumers)"]
   end
 
   PG[("PostgreSQL")]
@@ -58,7 +58,7 @@ flowchart LR
     A["isolation_forest"]
   end
 
-  WEB["React Dashboard<br/>web/ :5180"]
+  WEB["React Dashboard<br/>frontend/ :5180"]
 
   DW -->|MQTT QoS1| MOSQ --> BR --> K
   KW --> K
@@ -73,13 +73,14 @@ flowchart LR
 ## What's inside
 
 ### Ingestion — two interchangeable synthetic sources
-- **`assetpulse-mqtt/`** — realistic edge path. A provisioned fleet of device
-  workers publishes telemetry over MQTT to Mosquitto; a single **bridge** validates
-  every message, dedups (60s TTL), enriches (`ingested_at`, `auth_method`), batches,
-  and produces to Kafka with retry/backoff. An orchestrator supervises the fleet
-  (crash restart with backoff, IPC stats, graceful shutdown).
-- **`workers/`** — DB-driven Kafka producers (`telemetry_worker`, `fault_worker`,
-  `anomaly_worker`) plus matching consumers that persist to PostgreSQL.
+- **`edge/`** — realistic edge path. A provisioned fleet of device workers publishes
+  telemetry over MQTT to Mosquitto; a single **bridge** validates every message,
+  dedups (60s TTL), enriches (`ingested_at`, `auth_method`), batches, and produces to
+  Kafka with retry/backoff. An orchestrator supervises the fleet (crash restart with
+  backoff, IPC stats, graceful shutdown).
+- **`pipeline/`** — DB-driven Kafka producers (`telemetry_worker`, `fault_worker`,
+  `anomaly_worker`) plus matching consumers that persist to PostgreSQL, and the shared
+  `lib/` (db, kafka client, geo, telemetry model) and `seed/` scripts.
 
 ### Storage
 - **PostgreSQL** — 13-table relational model (equipment, sites, rentals, telemetry,
@@ -95,10 +96,10 @@ flowchart LR
 | `isolation_forest_anomalies.py` | Unsupervised multivariate anomaly flags → `anomalies` |
 
 ### Presentation
-- **`web/`** — React 18 + Vite + TypeScript + Tailwind dashboard. Apple-inspired
+- **`frontend/`** — React 18 + Vite + TypeScript + Tailwind dashboard. Apple-inspired
   design, full dark/light theming, Recharts visualizations, dealer & client
   workspaces, live-updating fleet grid, geofence + fault + reallocation views. Ships
-  on a typed mock-data layer (`web/src/lib/mockApi.ts`) that mirrors the real API
+  on a typed mock-data layer (`frontend/src/lib/mockApi.ts`) that mirrors the real API
   shape — swap that one file for live REST.
 
 ---
@@ -107,23 +108,22 @@ flowchart LR
 
 ```
 caterpillar/
-├── assetpulse-mqtt/     # MQTT device fleet + MQTT→Kafka bridge (Node)
+├── frontend/            # React + TS + Tailwind dashboard
+├── edge/                # MQTT device fleet + MQTT→Kafka bridge (Node)
 │   ├── scripts/         #   provision-devices · run-fleet · create-topics
 │   ├── workers/         #   device-worker.js (one process per machine)
 │   └── bridge/          #   index.js (validate · dedup · enrich · batch → Kafka)
-├── web/                 # React + TS + Tailwind dashboard (frontend)
-├── workers/             # DB-driven Kafka producers + consumers
-│   └── consumers/
-├── services/            # Python ML (forecast · optimize · downtime · anomaly)
-├── lib/                 # Shared Node libs (db, kafka_client, geo, telemetry_model)
+├── pipeline/            # DB-driven Kafka backend (Node)
+│   ├── lib/             #   shared: db · kafka_client · geo · telemetry_model
+│   ├── producers/       #   telemetry / fault / anomaly producers
+│   ├── consumers/       #   consumers → PostgreSQL
+│   └── seed/            #   seed_reference_data · backfill_telemetry
+├── ml/                  # Python ML (forecast · optimize · downtime · anomaly)
 ├── db/                  # schema.sql
-├── scripts/             # seed_reference_data · backfill_telemetry
-├── mqtt/                # broker.conf (Mosquitto)
+├── infra/               # mosquitto/broker.conf
+├── docs/                # PROJECT_CONTEXT · notes
 └── package.json         # root orchestration scripts
 ```
-
-> **Note:** `dashboard/` is the legacy first-generation frontend and is superseded by
-> `web/`. It is intentionally excluded from this documentation.
 
 ---
 
@@ -225,22 +225,22 @@ erDiagram
 | Python ≥ 3.10 | — | ML services |
 | PostgreSQL | 5432 | primary store |
 | Apache Kafka (KRaft) | 9092 | streaming |
-| Eclipse Mosquitto | 1883 | MQTT broker (`mqtt/broker.conf`) |
+| Eclipse Mosquitto | 1883 | MQTT broker (`infra/mosquitto/broker.conf`) |
 
 ### Install
 
 ```bash
-# 1. Root Node deps (workers, consumers, scripts)
+# 1. Root Node deps (pipeline: producers, consumers, seed)
 npm install
 
 # 2. Python ML deps
-pip install -r services/requirements.txt
+pip install -r ml/requirements.txt
 
 # 3. MQTT edge simulation
-cd assetpulse-mqtt && npm install && cd ..
+cd edge && npm install && cd ..
 
 # 4. Frontend
-cd web && npm install && cd ..
+cd frontend && npm install && cd ..
 ```
 
 ### Initialize the database
@@ -268,11 +268,11 @@ npm run consumers        # matching consumers → PostgreSQL
 ### B) MQTT edge fleet + bridge
 
 ```bash
-cd assetpulse-mqtt
-node scripts/provision-devices.js 80   # → data/devices.json
-node scripts/create-topics.js          # telemetry.raw, faults.raw (12 partitions)
-node bridge/index.js                   # MQTT → Kafka bridge
-node scripts/run-fleet.js 10           # 10 devices publishing every 5s
+# from repo root (npm passthroughs), or cd edge and call node directly
+npm run edge:provision -- 80   # → edge/data/devices.json
+npm run edge:topics            # telemetry.raw, faults.raw (12 partitions)
+npm run edge:bridge            # MQTT → Kafka bridge
+npm run edge:fleet -- 10       # 10 devices publishing every 5s
 ```
 
 ### C) ML services (on demand or scheduled)
@@ -287,7 +287,7 @@ npm run anomaly-isolation    # isolation-forest anomalies
 ### D) Frontend
 
 ```bash
-cd web && npm run dev        # http://localhost:5180
+npm run web                  # http://localhost:5180  (alias for frontend dev server)
 ```
 
 Demo logins: `dealer@assetpulse.com` / `cat1234` · `client@assetpulse.com` / `cat1234`.
@@ -324,6 +324,11 @@ Root `package.json`:
 | `npm run optimize` | Cost-optimized reallocation ML |
 | `npm run predict-downtime` | Downtime prediction (add `-retrain` to retrain) |
 | `npm run anomaly-isolation` | Isolation-forest anomaly detection |
+| `npm run web` | Start the frontend dev server (:5180) |
+| `npm run edge:provision -- N` | Provision N MQTT devices |
+| `npm run edge:topics` | Create Kafka topics for the bridge |
+| `npm run edge:bridge` | Start the MQTT→Kafka bridge |
+| `npm run edge:fleet -- N` | Launch N MQTT device workers |
 
 ---
 
@@ -345,6 +350,6 @@ is available on `:9092`.
 ## Roadmap
 
 - MQTT authentication (per-device credentials; bridge already stamps `auth_method`)
-- Wire `web/` to the live REST/WebSocket API (replace `mockApi.ts`)
+- Wire `frontend/` to the live REST/WebSocket API (replace `mockApi.ts`)
 - Schedule ML services (cron) instead of manual runs
 - Consumer-side dead-letter topic for invalid/dropped messages
