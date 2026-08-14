@@ -1,8 +1,8 @@
 // Consumer: faults.raw → Postgres fault_events.
 // Replaces the direct pool.query(INSERT) that used to live in fault_worker.js.
 
-const { kafka } = require('../../lib/kafka_client');
-const { pool } = require('../../lib/db');
+const { kafka } = require('../lib/kafka_client');
+const { pool } = require('../lib/db');
 
 const consumer = kafka.consumer({ groupId: 'fault-consumer-group' });
 const log = (...a) => console.log(new Date().toISOString(), '[fault-consumer]', ...a);

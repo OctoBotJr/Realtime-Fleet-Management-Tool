@@ -3,8 +3,8 @@
 // Re-checks for duplicates before inserting — the producer also checks, but this
 // guard is retained here so the DB stays clean if messages are ever replayed.
 
-const { kafka } = require('../../lib/kafka_client');
-const { pool } = require('../../lib/db');
+const { kafka } = require('../lib/kafka_client');
+const { pool } = require('../lib/db');
 
 const consumer = kafka.consumer({ groupId: 'anomaly-consumer-group' });
 const log = (...a) => console.log(new Date().toISOString(), '[anomaly-consumer]', ...a);

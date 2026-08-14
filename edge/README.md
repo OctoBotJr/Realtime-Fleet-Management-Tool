@@ -15,7 +15,7 @@ No build step. Node only. Dependencies: `mqtt`, `kafkajs`.
 ## Install
 
 ```bash
-cd assetpulse-mqtt
+cd edge
 npm install
 ```
 

@@ -2,8 +2,8 @@
 // Replaces the direct pool.query(INSERT) that used to live in telemetry_worker.js.
 // Accumulates per-equipment-per-day via ON CONFLICT DO UPDATE (same semantics as before).
 
-const { kafka } = require('../../lib/kafka_client');
-const { pool } = require('../../lib/db');
+const { kafka } = require('../lib/kafka_client');
+const { pool } = require('../lib/db');
 
 const consumer = kafka.consumer({ groupId: 'telemetry-consumer-group' });
 const log = (...a) => console.log(new Date().toISOString(), '[telemetry-consumer]', ...a);
